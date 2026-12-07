@@ -12,31 +12,20 @@ Rectangle {
 
     FontLoader { id: handwriting; source: "fonts/Caveat.ttf" }
 
-    Canvas {
-        anchors.fill: parent
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.fillStyle = "#d9d9d4"
-            for (let y = 212; y < height - 90; y += 23)
-                for (let x = 44; x < width - 40; x += 23)
-                    ctx.fillRect(x, y, 1.4, 1.4)
-        }
-    }
-
     Column {
         x: 44
         y: 58
         width: parent.width - 88
         spacing: 15
         Label {
-            text: "One-to-One Functions"
+            text: "Индукция и контрпримеры"
             font.pixelSize: 28
             font.weight: Font.DemiBold
         }
         Label {
             width: parent.width
             wrapMode: Text.Wrap
-            text: "Both −2 and 2 square to 4. " + sheet.prompt
+            text: sheet.prompt
             font.pixelSize: 19
         }
     }
@@ -44,7 +33,7 @@ Rectangle {
     Column {
         id: proof
         x: 61
-        y: 240
+        y: 222
         spacing: 4
 
         component Ink: Text {
@@ -53,24 +42,16 @@ Rectangle {
             color: "#252525"
         }
 
-        Ink { text: "Take a, b ≥ 0." }
-        Ink { x: 6; rotation: -1; text: "If a² = b², then" }
-        Ink { x: 1; text: "(a − b)(a + b) = 0" }
-        Ink { id: division; x: 7; rotation: 1; text: "Divide by a + b, so a = b." }
+        Ink { text: "n = 0: 7⁰ − 1 = 0" }
+        Ink { x: 6; rotation: -1; text: "Пусть 7ᵏ − 1 делится на 6." }
+        Ink { x: 1; text: "7ᵏ⁺¹ − 1 = 7(7ᵏ − 1) + 6" }
+        Ink { x: 7; rotation: 1; text: "Значит, делится на 6." }
     }
 
     Rectangle {
-        x: proof.x + division.x + 113
-        y: proof.y + division.y + division.height
-        width: 61
-        height: 1
-        color: "#909089"
-    }
-
-    Rectangle {
-        x: proof.x + division.x
+        x: proof.x + 7
         y: proof.y + proof.height + 24
-        width: 374
+        width: 376
         height: comment.implicitHeight + 30
         color: "#eeeee9"
 
@@ -88,7 +69,7 @@ Rectangle {
             }
             Label {
                 width: parent.width
-                text: "Good factoring. Before you divide by a + b, what happens when it’s zero?"
+                text: "Укажи, почему оба слагаемых делятся на 6. Для первого используй предположение индукции."
                 wrapMode: Text.Wrap
                 font.pixelSize: 16
             }

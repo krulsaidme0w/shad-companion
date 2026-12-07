@@ -6,6 +6,6 @@ mkdir -p build/preview
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic \
     "${QML:-qml}" docs/preview/StudyPreview.qml
 
-for screen in course topic quiz practice worksheet; do
+for screen in library course topic practice worksheet; do
     test -s "build/preview/$screen.png"
 done

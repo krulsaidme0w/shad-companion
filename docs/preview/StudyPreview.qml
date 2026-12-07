@@ -1,30 +1,29 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 import "../../tablet" as UI
 
 UI.Main {
     id: preview
-    width: 620
-    height: 828
-    tablet: false
+    width: 760
+    height: 1014
+    tablet: true
+    visibility: Window.Windowed
     backend: fixture
 
-    readonly property var course: ({id: "functions", title: "Working with Functions", materials: [], progress_percent: 25})
-    readonly property string worksheetPrompt: "Show that squaring is one-to-one on [0, ∞)."
+    readonly property var course: ({id: "shad-foundations", title: "SHAD Math Foundations", progress_percent: 8})
+    readonly property string worksheetPrompt: "Докажи, что для любого целого n ≥ 0 число 7ⁿ − 1 делится на 6."
     readonly property var topic: ({
-        id: "one-to-one", title: "One-to-One Functions", total: 4, solved: 1,
-        theory_worksheet: "sample-theory",
-        book_practice: true, practice_worksheet: "sample-practice",
-        theory: "A function is one-to-one if equal outputs imply equal inputs.",
-        example: "If 3a + 2 = 3b + 2, subtract 2 and divide by 3. This gives a = b.",
+        id: "induction", title: "Индукция и контрпримеры", total: 2, solved: 0,
+        theory_worksheet: "sample-theory", extra_practice: true, practice_worksheet: "sample-practice",
+        definition: "Для доказательства по индукции установи P(0) и для каждого k ≥ 0 докажи переход P(k) ⇒ P(k + 1).",
+        theory: "Проверка нескольких случаев подсказывает гипотезу. Доказательство связывает соседние случаи или находит общий аргумент.",
+        example: "Сумма первых n нечётных чисел равна n². База n = 1 верна. Если сумма равна k², то добавление 2k + 1 даёт (k + 1)².",
         tasks: [
-            {id: "definition", origin: "quiz", prompt: "What must be true if f is one-to-one and f(a) = f(b)?",
-                choices: ["a = b", "a = 0", "b = 0"]},
-            {id: "linear", origin: "practice", prompt: "Prove that x ↦ 5x − 1 is one-to-one.", solved: true,
-                attempts: [{correct: true, phase: "review", feedback: "You showed that equal outputs force equal inputs."}]},
-            {id: "square", origin: "practice", prompt: preview.worksheetPrompt},
-            {id: "counterexample", origin: "practice", prompt: "Find two real inputs with the same square."}
+            {id: "divisibility", origin: "practice", prompt: preview.worksheetPrompt},
+            {id: "counterexample", origin: "practice",
+                prompt: "Опровергни или докажи: если a² делится на 8, то a делится на 8. Сформулируй и докажи точное условие на целое a, при котором 8 делит a²."}
         ]
     })
 
@@ -42,29 +41,29 @@ UI.Main {
             switch (path) {
             case "/api/catalog?source=demo":
             case "/api/catalog?source=local":
-                response = {courses: [{id: "proofs", title: "Proof Techniques", progress_percent: 0}, preview.course]}
+                response = {source: "local", courses: [preview.course]}
                 break
-            case "/api/courses/functions":
+            case "/api/courses/shad-foundations":
                 response = preview.course
                 break
-            case "/api/study/courses/functions/topics":
+            case "/api/study/courses/shad-foundations/topics":
                 response = {
-                    course_id: "functions",
-                    progress_percent: 25,
-                    study_next: {topic_id: "one-to-one", title: "One-to-One Functions"},
+                    course_id: preview.course.id,
+                    progress_percent: 8,
+                    study_next: {topic_id: "induction", title: preview.topic.title},
                     review_count: 1,
-                    next: {topic_id: "domains"},
+                    next: {topic_id: "sets"},
                     topics: [
-                        {id: "domains", title: "Domains and Images", lesson_title: "Functions", progress_percent: 100},
-                        {id: "one-to-one", title: preview.topic.title, lesson_title: "Functions", progress_percent: 25},
-                        {id: "images", title: "Images of Sets", lesson_title: "Functions", progress_percent: 0},
-                        {id: "inverses", title: "Inverse Functions", lesson_title: "Composition and Inverses"},
-                        {id: "composition", title: "Composing Maps", lesson_title: "Composition and Inverses"},
-                        {id: "restrictions", title: "Restricting a Domain", lesson_title: "Composition and Inverses"}
+                        {id: "sets", title: "Множества и кванторы", lesson_title: "Proof and Sets", progress_percent: 100},
+                        {id: "induction", title: preview.topic.title, lesson_title: "Proof and Sets", progress_percent: 0},
+                        {id: "domain", title: "Функция, область определения и значения", lesson_title: "Functions", progress_percent: 0},
+                        {id: "preimage", title: "Образ, прообраз и композиция", lesson_title: "Functions", progress_percent: 0},
+                        {id: "inverse", title: "Инъекция, сюръекция и обратная функция", lesson_title: "Functions", progress_percent: 0},
+                        {id: "limits", title: "Последовательности и предел", lesson_title: "Real Analysis", progress_percent: 0}
                     ]
                 }
                 break
-            case "/api/study/courses/functions/topics/one-to-one":
+            case "/api/study/courses/shad-foundations/topics/induction":
                 response = preview.topic
                 break
             default:
@@ -122,7 +121,7 @@ UI.Main {
                 capturing = false
                 break
             case 1:
-                if (preview.page !== 0 || preview.courses.length !== 2) {
+                if (preview.page !== 0 || preview.courses.length !== 1) {
                     Qt.exit(1)
                     return
                 }
@@ -153,17 +152,11 @@ UI.Main {
                 break
             case 4:
                 preview.capture("practice", () => {
-                    preview.topicPanel.workPanel.openQuizQuestion(0)
-                    capturing = false
-                })
-                break
-            case 5:
-                preview.capture("quiz", () => {
                     sheet.active = true
                     capturing = false
                 })
                 break
-            case 6:
+            case 5:
                 preview.capture("worksheet", Qt.quit)
                 break
             }
