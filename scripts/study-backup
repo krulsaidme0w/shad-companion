@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+
+PROJECT = Path(__file__).resolve().parent.parent
+ID = r"[a-zA-Z0-9_-]{1,160}"
+TOPIC = rf"courses/{ID}/topics/{ID}"
+TASK = rf"(?:/tasks/{ID})?"
+READ_ME = re.compile(rf"(?:README\.md|progress\.json|courses/{ID}/README\.md|{TOPIC}{TASK}/README\.md)")
+WORKSHEET = re.compile(rf"{TOPIC}{TASK}/(?:notes|worksheet|review|ink)-[a-f0-9]{{20}}\.pdf")
+ANNOTATION = re.compile(rf"{TOPIC}{TASK}/annotations/annotated-[a-f0-9]{{20}}\.pdf")
+GITHUB = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+)")
+LIMIT = 32 << 20
+
+
+def git(repo, *args, capture=False, check=True):
+    return subprocess.run(["git", "-C", str(repo), *args], check=check, text=True, capture_output=capture)
+
+
+def commit(repo, path, message):
+    git(repo, "add", "-A", "--", path)
+    status = git(repo, "diff", "--cached", "--quiet", "--", path, check=False).returncode
+    if status == 1:
+        git(repo, "commit", "--only", "-m", message, "--", path)
+    elif status:
+        raise ValueError("Не удалось проверить изменения в Git.")
+    else:
+        print("Изменений нет.")
+
+
+def unpack_snapshot(archive, target):
+    with tarfile.open(archive, "r:") as bundle:
+        for member in bundle:
+            name = member.name
+            if (not member.isfile() or member.size < 0 or member.size > LIMIT
+                    or not (READ_ME.fullmatch(name) or WORKSHEET.fullmatch(name))):
+                raise ValueError("В снимке есть файл вне учебной базы.")
+            entry = target.joinpath(*PurePosixPath(name).parts)
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.extractfile(member) as source, entry.open("xb") as output:
+                shutil.copyfileobj(source, output)
+    if not (target / "README.md").is_file() or not (target / "progress.json").is_file():
+        raise ValueError("Получен неполный снимок планшета.")
+
+
+def link_annotation(folder):
+    page = folder / "README.md"
+    line = "- [Рукописные PDF](annotations/)\n"
+    if page.exists():
+        content = page.read_text()
+        if line in content:
+            return
+        content = content.rstrip() + "\n\n"
+    else:
+        content = "# Рукописная работа\n\n"
+    page.write_text(content + line)
+
+
+def ensure_clean_study(repo):
+    if git(repo, "status", "--porcelain", "--untracked-files=all", "--", "study", capture=True).stdout:
+        raise ValueError("В study есть несохранённые правки. Зафиксируйте их перед снимком.")
+
+
+def head(repo):
+    return git(repo, "rev-parse", "HEAD", capture=True).stdout
+
+
+def pull(repo, archive):
+    ensure_clean_study(repo)
+    study = repo / "study"
+    with tempfile.TemporaryDirectory(prefix=".snapshot-", dir=repo) as temporary:
+        temp = Path(temporary)
+        if archive is None:
+            archive = temp / "tablet.tar"
+            with archive.open("wb") as output:
+                subprocess.run([str(PROJECT / "scripts/paper-pro"), "export-study"], check=True, stdout=output)
+        incoming = temp / "incoming"
+        unpack_snapshot(archive, incoming)
+        for document in study.rglob("annotated-*.pdf"):
+            relative = document.relative_to(study)
+            if document.is_symlink() or not ANNOTATION.fullmatch(relative.as_posix()):
+                continue
+            target = incoming / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(document, target)
+            link_annotation(target.parent.parent)
+        previous = temp / "previous"
+        before = head(repo)
+        try:
+            if study.exists():
+                study.rename(previous)
+            incoming.rename(study)
+            commit(repo, "study", "Снимок учебной работы с Paper Pro")
+        except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+            if head(repo) == before:
+                if not incoming.exists() and study.exists():
+                    study.rename(incoming)
+                if previous.exists():
+                    previous.rename(study)
+                git(repo, "reset", "--quiet", "HEAD", "--", "study")
+            raise
+
+
+def attach(repo, args):
+    ensure_clean_study(repo)
+    if not all(re.fullmatch(ID, item) for item in [args.course, args.topic] + ([args.task] if args.task else [])):
+        raise ValueError("Нужны идентификаторы из пути страницы курса, темы и задачи.")
+    with args.pdf.open("rb") as input_file:
+        data = input_file.read(LIMIT + 1)
+    if len(data) > LIMIT or not data.startswith(b"%PDF-"):
+        raise ValueError("Нужен PDF размером до 32 МБ.")
+    folder = repo / "study" / "courses" / args.course / "topics" / args.topic
+    if args.task:
+        folder = folder / "tasks" / args.task
+    if not (folder / "README.md").is_file() or not folder.resolve().is_relative_to(repo / "study"):
+        raise ValueError("Сначала сохраните снимок с нужной темой или задачей.")
+    page = folder / "README.md"
+    original = page.read_bytes()
+    target = folder / "annotations" / f"annotated-{hashlib.sha256(data).hexdigest()[:20]}.pdf"
+    target.parent.mkdir(exist_ok=True)
+    if not target.parent.resolve().is_relative_to(repo / "study"):
+        raise ValueError("Папка вложений должна находиться внутри учебной базы.")
+    created = not target.exists()
+    before = head(repo)
+    try:
+        if created:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+                staged = Path(output.name)
+                try:
+                    output.write(data)
+                    output.flush()
+                    staged.replace(target)
+                finally:
+                    staged.unlink(missing_ok=True)
+        link_annotation(folder)
+        commit(repo, "study", "Рукописный PDF к теме")
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+        if head(repo) == before:
+            if created:
+                target.unlink(missing_ok=True)
+            page.write_bytes(original)
+            git(repo, "reset", "--quiet", "HEAD", "--", "study")
+        raise
+
+
+def push(repo):
+    urls = git(repo, "remote", "get-url", "--push", "--all", "origin", capture=True).stdout.splitlines()
+    name = GITHUB.fullmatch(urls[0]) if len(urls) == 1 else None
+    if not name:
+        raise ValueError("Укажите один origin на github.com.")
+    target = name[1].removesuffix(".git")
+    source_url = git(PROJECT, "remote", "get-url", "origin", capture=True, check=False).stdout.strip()
+    source = GITHUB.fullmatch(source_url)
+    if source and source[1].removesuffix(".git").lower() == target.lower():
+        raise ValueError("Выберите отдельный репозиторий для учебной базы.")
+    if not shutil.which("gh"):
+        raise ValueError("Для проверки приватности нужен GitHub CLI (gh).")
+    info = subprocess.check_output(
+        ["gh", "repo", "view", "--json", "isPrivate", "--", target],
+        cwd=repo, text=True,
+    )
+    if json.loads(info).get("isPrivate") is not True:
+        raise ValueError("Отправка разрешена в приватный репозиторий GitHub.")
+    git(repo, "push", "-u", "origin", "HEAD")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Отдельная Git-база учебных артефактов SHAD Companion")
+    parser.add_argument("repo", type=Path, help="путь к личному Git-репозиторию")
+    subcommands = parser.add_subparsers(dest="action", required=True)
+    subcommands.add_parser("init")
+    snapshot = subcommands.add_parser("pull")
+    snapshot.add_argument("--archive", type=Path, help="готовый tar-снимок вместо подключения к планшету")
+    annotated = subcommands.add_parser("attach")
+    annotated.add_argument("course")
+    annotated.add_argument("topic")
+    annotated.add_argument("pdf", type=Path)
+    annotated.add_argument("--task")
+    subcommands.add_parser("push")
+    args = parser.parse_args()
+
+    os.umask(0o077)
+    repo = args.repo.expanduser().resolve()
+    if repo.is_relative_to(PROJECT):
+        raise ValueError("Учебная база должна быть вне репозитория приложения.")
+    if args.action == "init":
+        repo.mkdir(parents=True, exist_ok=True)
+        if any(repo.iterdir()):
+            raise ValueError("Выберите пустую папку для учебной базы.")
+        git(repo, "init", "-b", "main")
+        git(repo, "config", "shad.study-backup", "true")
+        (repo / "README.md").write_text("# Подготовка к ШАД\n\n[Темы, работа и прогресс](study/README.md)\n")
+        commit(repo, "README.md", "Создать учебную базу")
+        return
+
+    if not (repo / ".git").is_dir() or git(repo, "config", "--local", "shad.study-backup", capture=True, check=False).stdout.strip() != "true":
+        raise ValueError("Используйте отдельную базу, созданную командой init.")
+    with (repo / ".git" / "shad-study.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "pull":
+            pull(repo, args.archive)
+        elif args.action == "attach":
+            attach(repo, args)
+        else:
+            push(repo)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        raise SystemExit(str(error)) from error

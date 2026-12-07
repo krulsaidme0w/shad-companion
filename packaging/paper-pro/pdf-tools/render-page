@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+directory="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
+export LC_ALL=C
+export LD_LIBRARY_PATH="$directory/lib"
+file=$1
+page=$2
+pages=$("$directory/pdfinfo" "$file" 2>/dev/null | awk '/^Pages:/ {print $2}')
+case "$pages" in ""|*[!0-9]*) exit 1;; esac
+case "$page" in ""|*[!0-9]*) exit 1;; esac
+[ "$page" -ge 1 ] && [ "$page" -le "$pages" ]
+printf '%s\n' "$pages" >&2
+exec "$directory/pdftoppm" -f "$page" -l "$page" -scale-to 1800 -png -singlefile "$file"

@@ -1,0 +1,48 @@
+name: Paper Pro package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SDK_URL: https://storage.googleapis.com/remarkable-codex-toolchain/3.29.1.0/remarkable-production-image-6.0.112-ferrari-public-x86_64-toolchain.sh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build for reMarkable OS 6.0.112
+        run: |
+          mkdir -p build
+          sdk="build/${SDK_URL##*/}"
+          curl --proto '=https' --fail --retry 2 --output "$sdk" "$SDK_URL"
+          ./scripts/paper-pro build "$sdk"
+      - name: Archive the app
+        run: |
+          cd build/paper-pro
+          file shad-server shad-companion
+          for binary in shad-server shad-companion; do
+            file "$binary" | grep -F 'ARM aarch64'
+          done
+          tar -czf ../shad-companion-paper-pro-6.0.112.tar.gz \
+            shad-server shad-companion run.sh external.manifest.json settings.schema.json icon.png \
+            -C ../.. LICENSE
+          cd ..
+          sha256sum shad-companion-paper-pro-6.0.112.tar.gz > shad-companion-paper-pro-6.0.112.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shad-companion-paper-pro-6.0.112
+          path: |
+            build/shad-companion-paper-pro-6.0.112.tar.gz
+            build/shad-companion-paper-pro-6.0.112.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7

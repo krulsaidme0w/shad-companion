@@ -1,0 +1,61 @@
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
+@@ -33,0 +34,13 @@
++
++// AppLoad's QTFB shim reads these fields from the MXCFB_SEND_UPDATE payload.
++static constexpr unsigned long QtfbSendUpdate = 0x4048462e;
++struct QtfbUpdate {
++    quint32 top;
++    quint32 left;
++    quint32 width;
++    quint32 height;
++    quint32 waveformMode = 0x03; // GL16 maps to AppLoad's UI refresh mode.
++    quint32 updateMode = 0; // Partial update.
++    quint32 reserved[12] = {};
++};
++static_assert(sizeof(QtfbUpdate) == 72);
+@@ -306 +319,6 @@
+-    if (fbDevice.isEmpty()) {
++    mUsesQtfb = !qEnvironmentVariableIsEmpty("QTFB_KEY");
++    if (mUsesQtfb) {
++        // The preloaded shim provides this path without a device node.
++        fbDevice = "/dev/fb0"_L1;
++        mFbFd = QT_OPEN("/dev/fb0", O_RDWR);
++    } else if (fbDevice.isEmpty()) {
+@@ -317 +335,2 @@
+-    mFbFd = openFramebufferDevice(fbDevice);
++    if (!mUsesQtfb)
++        mFbFd = openFramebufferDevice(fbDevice);
+@@ -341,0 +361 @@
++    mFramebufferOffset = geometry.topLeft();
+@@ -362,6 +382,8 @@
+-    mTtyFd = openTtyDevice(ttyDevice);
+-    if (mTtyFd == -1)
+-        qErrnoWarning(errno, "Failed to open tty");
+-
+-    switchToGraphicsMode(mTtyFd, doSwitchToGraphicsMode, &mOldTtyMode);
+-    blankScreen(mFbFd, false);
++    if (!mUsesQtfb) {
++        mTtyFd = openTtyDevice(ttyDevice);
++        if (mTtyFd == -1)
++            qErrnoWarning(errno, "Failed to open tty");
++
++        switchToGraphicsMode(mTtyFd, doSwitchToGraphicsMode, &mOldTtyMode);
++        blankScreen(mFbFd, false);
++    }
+@@ -384,0 +407,10 @@
++
++    if (mUsesQtfb) {
++        const QRect rect = touched.boundingRect().translated(mFramebufferOffset);
++        QtfbUpdate update{
++            quint32(rect.top()), quint32(rect.left()),
++            quint32(rect.width()), quint32(rect.height())
++        };
++        if (ioctl(mFbFd, QtfbSendUpdate, &update) == -1)
++            qErrnoWarning(errno, "Failed to refresh AppLoad framebuffer");
++    }
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
+@@ -30,0 +31,2 @@
++    bool mUsesQtfb = false;
++    QPoint mFramebufferOffset;

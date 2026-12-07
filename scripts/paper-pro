@@ -1,0 +1,379 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+env_value() {
+    [ -f .env ] || return 0
+    awk -v wanted="$1" '
+        function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+        index($0, "=") {
+            equal = index($0, "=")
+            if (toupper(trim(substr($0, 1, equal - 1))) == wanted)
+                value = trim(substr($0, equal + 1))
+        }
+        END {
+            if (length(value) >= 2 && substr(value, 1, 1) == substr(value, length(value), 1) &&
+                (substr(value, 1, 1) == "\047" || substr(value, 1, 1) == "\""))
+                value = substr(value, 2, length(value) - 2)
+            if (value != "") print value
+        }' .env
+}
+
+if [ "${RM_PAPER_PRO_ASKPASS:-}" = 1 ]; then
+    env_value RM_PASSWORD
+    exit
+fi
+
+command_name=${1:-help}
+configured_ip=$(env_value RM_IP)
+configured_target="root@${configured_ip:-10.11.99.1}"
+target=${2:-$configured_target}
+out="$PWD/build/paper-pro"
+
+device_ssh() {
+    if [ "$target" = "$configured_target" ] && [ -n "$(env_value RM_PASSWORD)" ]; then
+        mkdir -p "$out"
+        RM_PAPER_PRO_ASKPASS=1 SSH_ASKPASS="$PWD/scripts/paper-pro" SSH_ASKPASS_REQUIRE=force \
+            ssh -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$out/known_hosts" \
+                -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password,keyboard-interactive "$@"
+    else
+        ssh "$@"
+    fi
+}
+
+remote_dir() {
+    device_ssh -o ConnectTimeout=5 "$target" '
+        if [ -x /home/root/xovi/exthome/appload/shad-companion/run.sh ] ||
+            { [ -d /home/root/xovi/exthome/appload ] && [ ! -d /home/root/shad-companion ]; }; then
+            printf "%s\n" /home/root/xovi/exthome/appload/shad-companion
+        else
+            printf "%s\n" /home/root/shad-companion
+        fi'
+}
+
+case "$command_name" in
+    doctor)
+        device_ssh -o ConnectTimeout=5 "$target" '
+            uname -m
+            grep "^VERSION=" /etc/os-release
+            systemctl is-active xochitl || true
+            for path in /usr/lib/qt6/qml/QtQuick/Pdf /usr/lib/qml/QtQuick/Pdf; do
+                [ ! -d "$path" ] || printf "Qt PDF: %s\n" "$path"
+            done
+            if [ -d /home/root/xovi/exthome/appload ]; then
+                pid=$(systemctl show xochitl -p MainPID --value)
+                if [ "$pid" -gt 0 ] && grep -q "/appload.so" "/proc/$pid/maps" 2>/dev/null; then
+                    printf "AppLoad active in Xochitl\n"
+                else
+                    printf "AppLoad files present, launcher inactive\n"
+                fi
+                app=/home/root/xovi/exthome/appload/shad-companion
+                if [ -x "$app/run.sh" ] && [ -r "$app/external.manifest.json" ]; then
+                    printf "SHAD Companion registered in AppLoad\n"
+                fi
+            fi'
+        ;;
+    build-server)
+        mkdir -p "$out"
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/shad-server" ./cmd/server
+        ;;
+    build-linuxfb)
+        qtbase=${2:?Provide the Qt 6.10.3 qtbase source directory}
+        [ -n "${OECORE_TARGET_SYSROOT:-}" ] || { echo "Source the Paper Pro SDK environment first." >&2; exit 1; }
+        work="$PWD/build/paper-pro-linuxfb"
+        mkdir -p "$work/source" "$out/platforms"
+        cp "$qtbase/src/plugins/platforms/linuxfb/"*.cpp "$qtbase/src/plugins/platforms/linuxfb/"*.h \
+            "$qtbase/src/plugins/platforms/linuxfb/linuxfb.json" "$work/source/"
+        cp packaging/paper-pro/linuxfb/CMakeLists.txt "$work/"
+        patch -d "$work/source" -p5 < packaging/paper-pro/linuxfb/qtfb.patch
+        cmake -S "$work" -B "$work/cmake" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" -DQT_HOST_PATH="$OECORE_NATIVE_SYSROOT/usr"
+        cmake --build "$work/cmake" --parallel
+        cp "$work/cmake/libqlinuxfb.so" "$out/platforms/"
+        ;;
+    build)
+        ./scripts/paper-pro build-server
+        if [ -n "${OECORE_TARGET_SYSROOT:-}" ]; then
+            cmake -S tablet -B build/paper-pro-qt -DCMAKE_BUILD_TYPE=Release
+            cmake --build build/paper-pro-qt --parallel
+            cp build/paper-pro-qt/shad-companion "$out/"
+        else
+            sdk=${2:?Provide the official Paper Pro SDK installer or source the SDK environment}
+            [ -f "$sdk" ] || { echo "SDK installer not found." >&2; exit 1; }
+            sdk="$(cd "$(dirname "$sdk")" && pwd)/$(basename "$sdk")"
+            platform=linux/amd64
+            case "$sdk" in
+                *-aarch64-toolchain.sh) platform=linux/arm64 ;;
+            esac
+            docker run --rm --platform "$platform" \
+                -v "$sdk:/sdk.sh:ro" -v "$PWD/tablet:/src:ro" -v "$out:/out" ubuntu:22.04 \
+                bash -ec '
+                    apt-get update -qq
+                    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                        ca-certificates cmake file gawk g++ make python3 rsync xz-utils zstd
+                    bash /sdk.sh -y -d /opt/remarkable
+                    set -- /opt/remarkable/environment-setup-*
+                    [ "$#" -eq 1 ] && [ -f "$1" ]
+                    source "$1"
+                    cmake -S /src -B /tmp/qt-build -DCMAKE_BUILD_TYPE=Release
+                    cmake --build /tmp/qt-build --parallel
+                    cp /tmp/qt-build/shad-companion /out/'
+        fi
+        cp packaging/paper-pro/run.sh packaging/paper-pro/*.json packaging/paper-pro/icon.png "$out/"
+        chmod 755 "$out/run.sh"
+        ;;
+    prepare-pdf)
+        mkdir -p "$out/pdf-tools/lib"
+        docker run --rm --platform linux/arm64 -v "$out/pdf-tools:/out" ubuntu:24.04 \
+            bash -ec '
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                    poppler-utils fontconfig fonts-dejavu-core
+                cp /usr/bin/pdfinfo /usr/bin/pdftoppm /usr/bin/pdftotext /out/
+                for path in $(ldd /out/pdfinfo /out/pdftoppm /out/pdftotext | sed -n "s|.*=> \(/[^ ]*\) .*|\1|p" | sort -u); do
+                    case "${path##*/}" in
+                        libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|libresolv.so.2|ld-linux-*) continue ;;
+                    esac
+                    cp -L "$path" /out/lib/
+                done
+                ls /out/lib/libpoppler.so.* >/dev/null
+                cp /usr/share/doc/poppler-utils/copyright /out/COPYRIGHT'
+        cp packaging/paper-pro/pdf-tools/render-page packaging/paper-pro/pdf-tools/text-pages "$out/pdf-tools/"
+        ;;
+    install)
+        for file in shad-server shad-companion run.sh external.manifest.json settings.schema.json icon.png; do
+            [ -f "$out/$file" ] || { echo "Run the Paper Pro build first." >&2; exit 1; }
+        done
+        directory=$(remote_dir)
+        device_ssh "$target" "umask 077; mkdir -p '$directory'"
+        set -- shad-server shad-companion run.sh external.manifest.json settings.schema.json icon.png
+        if [ -x "$out/pdf-tools/render-page" ] && [ -x "$out/pdf-tools/pdftoppm" ]; then
+            set -- "$@" pdf-tools
+        fi
+        if [ -f "$out/platforms/libqlinuxfb.so" ]; then
+            set -- "$@" platforms/libqlinuxfb.so
+        fi
+        COPYFILE_DISABLE=1 tar -C "$out" -cf - "$@" |
+            device_ssh "$target" "set -eu; cd '$directory'; umask 077
+                stage=\$(mktemp -d .install.XXXXXX); trap 'rm -rf \"\$stage\"' EXIT
+                tar -xf - -C \"\$stage\"
+                for file in shad-server shad-companion run.sh external.manifest.json settings.schema.json icon.png; do
+                    mv \"\$stage/\$file\" .
+                done
+                if [ -f \"\$stage/platforms/libqlinuxfb.so\" ]; then
+                    mkdir -p platforms
+                    mv \"\$stage/platforms/libqlinuxfb.so\" platforms/
+                fi
+                if [ -d \"\$stage/pdf-tools\" ]; then
+                    mkdir -p pdf-tools/lib
+                    mv \"\$stage/pdf-tools/lib\"/* pdf-tools/lib/
+                    mv \"\$stage/pdf-tools\"/pdfinfo \"\$stage/pdf-tools\"/pdftoppm \
+                        \"\$stage/pdf-tools\"/COPYRIGHT \"\$stage/pdf-tools\"/render-page pdf-tools/
+                    if [ -x \"\$stage/pdf-tools/pdftotext\" ]; then
+                        mv \"\$stage/pdf-tools\"/pdftotext \"\$stage/pdf-tools\"/text-pages pdf-tools/
+                    fi
+                fi"
+        if [ "$directory" = /home/root/shad-companion ]; then
+            device_ssh "$target" '
+                apps=/home/root/xovi/exthome/appload
+                if [ -d "$apps" ] && [ ! -e "$apps/shad-companion" ] && [ ! -L "$apps/shad-companion" ]; then
+                    ln -s /home/root/shad-companion "$apps/shad-companion"
+                fi'
+        fi
+        printf 'Installed in %s\n' "$directory"
+        ;;
+    install-review)
+        device_ssh -o ConnectTimeout=5 "$target" '
+            set -eu
+            . /etc/os-release
+            test "$VERSION_ID" = 6.0.112
+            test "$(tr -d "\000" </sys/firmware/devicetree/base/model)" = "reMarkable Ferrari"
+            pid=$(systemctl show xochitl -p MainPID --value)
+            test "$pid" -gt 0
+            grep -q "/qt-resource-rebuilder.so" "/proc/$pid/maps"
+            response=$(wget -S -T 2 -O /dev/null --header="Content-Type: application/json" \
+                --post-data="{}" http://127.0.0.1:28749/api/native/review-page 2>&1 || true)
+            if ! printf "%s\n" "$response" | grep -q "HTTP/1.[01] 400"; then
+                echo "Start the updated Companion background server before installing Review Page." >&2
+                exit 1
+            fi
+            if ! wget -q -T 2 -O /dev/null http://127.0.0.1:28749/api/native/ready; then
+                echo "Update and restart the Companion background server before installing Review Page." >&2
+                exit 1
+            fi
+            if ! wget -q -T 2 -O /dev/null http://127.0.0.1:28749/api/native/open-worksheet; then
+                echo "Update and restart the Companion background server before enabling worksheet navigation." >&2
+                exit 1
+            fi
+            qml=/home/root/xovi/exthome/qt-resource-rebuilder
+            patch="$qml/shad-page-review.qmd"
+            ready=/run/shad-review.ready
+            handoff=/run/shad-worksheet.ready
+            test -s "$qml/hashtab"
+            test ! -e "$patch" || test -L "$patch"
+            previous=$(readlink "$patch" || true)
+            previous_handoff=
+            if [ -f "$handoff" ]; then previous_handoff=yes; fi
+            directory=$(mktemp -d /run/shad-review.XXXXXX)
+            file="$directory/shad-page-review.qmd"
+            cat > "$file"
+            test -s "$file"
+            unit=shad-review-check-$$
+            systemd-run --quiet --collect --on-active=155s --unit="$unit" /bin/sh -eu -c "
+                if [ -s \"\$1\" ]; then
+                    ln -sfn \"\$1\" \"$patch\"
+                else
+                    rm -f \"$patch\"
+                fi
+                rm -f \"$ready\" \"$handoff\"
+                systemctl reset-failed xochitl
+                systemctl restart xochitl
+                if [ -s \"\$1\" ]; then
+                    pid=\$(systemctl show xochitl -p MainPID --value)
+                    printf \"2 %s\\n\" \"\$pid\" > \"$ready\"
+                    if [ -n \"\$2\" ]; then cp \"$ready\" \"$handoff\"; fi
+                fi" sh "$previous" "$previous_handoff"
+            rollback_on_failure() {
+                if [ "$1" -ne 0 ] && systemctl start "$unit.service"; then
+                    systemctl stop "$unit.timer" || true
+                fi
+            }
+            trap "rollback_on_failure \$?" EXIT
+            rm -f "$ready" "$handoff"
+            ln -sfn "$file" "$patch"
+            systemctl restart xochitl
+            pid=$(systemctl show xochitl -p MainPID --value)
+            test "$pid" -gt 0
+            for attempt in $(seq 1 70); do
+                test "$(systemctl show xochitl -p MainPID --value)" = "$pid"
+                log=$(journalctl -u xochitl _PID="$pid" --no-pager -q)
+                if printf "%s\n" "$log" | grep -q "Failed to load file.*shad-page-review.qmd"; then
+                    echo "Xochitl could not load the Companion panel." >&2
+                    exit 1
+                fi
+                if printf "%s\n" "$log" | grep -q "SHAD worksheet navigation ready"; then break; fi
+                sleep 2
+            done
+            systemctl is-active --quiet xochitl
+            printf "%s\n" "$log" | grep -q "Loading file shad-page-review.qmd"
+            printf "%s\n" "$log" | grep -q "Processing file /qml/device/view/documentview/DocumentView.qml"
+            if ! printf "%s\n" "$log" | grep -q "SHAD worksheet navigation ready"; then
+                echo "Xochitl did not reach the unlocked workspace. Restoring the previous panel." >&2
+                exit 1
+            fi
+            printf "2 %s\n" "$pid" >"$directory/ready"
+            cp "$directory/ready" "$directory/handoff"
+            mv "$directory/ready" "$ready"
+            mv "$directory/handoff" "$handoff"
+            systemctl stop "$unit.timer"
+            trap - EXIT
+            echo "Review Page and worksheet navigation enabled for this Xochitl session. Re-enable USB web interface in Storage settings."
+            ' < packaging/paper-pro/xovi/shad-page-review.qmd
+        ;;
+    configure)
+        [ -f .env ] || { echo ".env is missing." >&2; exit 1; }
+        directory=$(remote_dir)
+        awk '/^[[:space:]]*(RM_ASSISTANT|RM_CODEX_MODEL|OPENAI_API_KEY|OPENAI_MODEL|OPENAI_PROXY_URL)[[:space:]]*=/' .env |
+            device_ssh "$target" "set -eu; cd '$directory'; umask 077; [ -x run.sh ]; temp=\$(mktemp .settings.XXXXXX); trap 'rm -f \"\$temp\"' EXIT; cat > \"\$temp\"; mv \"\$temp\" settings.env; chmod 600 settings.env"
+        if [ -f data/curriculum.json ]; then
+            device_ssh "$target" "set -eu; cd '$directory'; umask 077; mkdir -p data
+                temp=\$(mktemp data/.curriculum.XXXXXX); trap 'rm -f \"\$temp\"' EXIT
+                cat > \"\$temp\"; mv \"\$temp\" data/curriculum.json" < data/curriculum.json
+        fi
+        printf 'Updated tablet settings.\n'
+        ;;
+    prepare-codex)
+        mkdir -p "$out"
+        archive="$out/codex-aarch64-unknown-linux-musl.zst"
+        checksum=4115fd4413219f26bd95a325be0f1f719209850ce2087846acf88b4fbb30e846
+        if [ ! -f "$archive" ] || ! printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c - >/dev/null; then
+            temp=$(mktemp "$out/codex-archive.XXXXXX")
+            trap 'rm -f "$temp"' EXIT
+            curl -fsSL --retry 2 --max-time 180 \
+                https://github.com/openai/codex/releases/download/rust-v0.171.0/codex-aarch64-unknown-linux-musl.zst \
+                -o "$temp"
+            printf '%s  %s\n' "$checksum" "$temp" | shasum -a 256 -c -
+            mv "$temp" "$archive"
+        fi
+        temp=$(mktemp "$out/codex-bin.XXXXXX")
+        trap 'rm -f "$temp"' EXIT
+        zstd -d -c "$archive" > "$temp"
+        chmod 755 "$temp"
+        mv "$temp" "$out/codex"
+        ;;
+    codex-login|codex-status)
+        directory=$(remote_dir)
+        if [ "$command_name" = codex-login ] && ! device_ssh "$target" "test -x '$directory/codex'"; then
+            [ -x "$out/codex" ] || ./scripts/paper-pro prepare-codex
+            device_ssh "$target" "set -eu; cd '$directory'; test -x shad-server; umask 077; temp=\$(mktemp .codex.XXXXXX); trap 'rm -f \"\$temp\"' EXIT; cat > \"\$temp\"; chmod 755 \"\$temp\"; mv \"\$temp\" codex" < "$out/codex"
+        fi
+        device_ssh -t "$target" "cd '$directory' && RM_ENV_FILE=./settings.env RM_CODEX_BIN=./codex ./shad-server '$command_name'"
+        ;;
+    add-book)
+        book=${2:?Provide a textbook PDF}
+        target=${3:-$configured_target}
+        [ -f "$book" ] && [ "$(head -c 5 "$book")" = '%PDF-' ] || {
+            echo "Provide a valid PDF file." >&2; exit 1
+        }
+        [ "$(wc -c < "$book")" -le 67108864 ] || {
+            echo "A textbook PDF can be at most 64 MiB." >&2; exit 1
+        }
+        name=$(basename "$book" .pdf | LC_ALL=C tr -c 'a-zA-Z0-9._ -' '_' | sed 's/_$//').pdf
+        directory=$(remote_dir)
+        device_ssh "$target" "set -eu; cd '$directory'; test -x shad-server; umask 077; mkdir -p data/books
+            temp=\$(mktemp data/books/.upload.XXXXXX); trap 'rm -f \"\$temp\"' EXIT
+            cat > \"\$temp\"
+            test \"\$(dd if=\"\$temp\" bs=5 count=1 2>/dev/null)\" = '%PDF-'
+            dest='data/books/$name'
+            test ! -d \"\$dest\"
+            if ! ln \"\$temp\" \"\$dest\" 2>/dev/null; then
+                cmp -s \"\$temp\" \"\$dest\" || { echo 'Could not add PDF. Check for an existing file with the same name.' >&2; exit 1; }
+            fi" < "$book"
+        printf 'Added textbook %s\n' "$name"
+        ;;
+    export-study)
+        directory=$(remote_dir)
+        device_ssh "$target" "cd '$directory' && exec ./run.sh --export-study"
+        ;;
+    reader)
+        if ! device_ssh -o ConnectTimeout=5 "$target" 'busybox wget -q -T 3 -O /dev/null http://127.0.0.1:28750/healthz'; then
+            echo 'Open the updated SHAD Companion on the tablet first.' >&2
+            exit 1
+        fi
+        printf '%s\n' 'Open http://127.0.0.1:28750 while this SSH tunnel is running.'
+        device_ssh -N -o ConnectTimeout=5 -o ExitOnForwardFailure=yes \
+            -L 127.0.0.1:28750:127.0.0.1:28750 "$target"
+        ;;
+    run)
+        directory=$(remote_dir)
+        device_ssh -t "$target" "cd '$directory' && test -x run.sh && (
+            set -eu
+            if systemctl is-active --quiet xochitl; then
+                restore() {
+                    systemctl start xochitl
+                    ./run.sh --import-native || true
+                }
+                trap restore EXIT
+                trap 'exit 130' INT HUP TERM
+                systemctl stop xochitl
+            fi
+            ./run.sh
+        )"
+        ;;
+    *)
+        printf '%s\n' 'scripts/paper-pro doctor [root@10.11.99.1]' \
+            'scripts/paper-pro build [sdk-installer.sh]' 'scripts/paper-pro build-server' \
+            'scripts/paper-pro install-review [root@10.11.99.1]' \
+            'scripts/paper-pro build-linuxfb /path/to/qtbase-6.10.3' \
+            'scripts/paper-pro prepare-pdf' \
+            'scripts/paper-pro install [root@10.11.99.1]' \
+            'scripts/paper-pro configure [root@10.11.99.1]' \
+            'scripts/paper-pro reader [root@10.11.99.1]' \
+            'scripts/paper-pro prepare-codex' \
+            'scripts/paper-pro codex-login [root@10.11.99.1]' \
+            'scripts/paper-pro codex-status [root@10.11.99.1]' \
+            'scripts/paper-pro export-study [root@10.11.99.1]' \
+            'scripts/paper-pro add-book path/to/textbook.pdf [root@10.11.99.1]' \
+            'scripts/paper-pro run [root@10.11.99.1]'
+        ;;
+esac

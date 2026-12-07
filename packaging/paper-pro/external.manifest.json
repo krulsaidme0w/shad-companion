@@ -1,0 +1,7 @@
+{
+  "id": "shad-companion",
+  "name": "SHAD Companion",
+  "application": "run.sh",
+  "qtfb": true,
+  "supportsVirtualKeyboard": true
+}

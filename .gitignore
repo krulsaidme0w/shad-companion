@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+/build/
+/data/
+.DS_Store
+*.har
+
+settings.env
+curriculum.json
+/server

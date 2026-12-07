@@ -1,0 +1,652 @@
+VERSION "3.29.1.0"
+; Paper Pro firmware 6.0.112.
+AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
+    TRAVERSE FocusScope#root
+        LOCATE BEFORE ALL
+        INSERT {
+            property bool shadCanReview: false
+            signal shadReviewRequested()
+            signal shadSubmitRequested()
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qt/qml/xofm/libs/toolbar/qml/SettingsMenu.qml
+    TRAVERSE ToolbarTool#root > Component#settingsComponent > ColumnLayout#content
+        LOCATE BEFORE ALL
+        INSERT {
+            ArkControls.FoldoutItem {
+                label: "Review Page"
+                iconSource: "qrc:/ark/icons/checkmark"
+                visible: root.toolbar.shadCanReview
+                onClicked: {
+                    root.toolbar.closeFoldout();
+                    root.toolbar.shadReviewRequested();
+                }
+            }
+            ArkControls.FoldoutItem {
+                label: "Submit Solution"
+                iconSource: "qrc:/ark/icons/checkmark"
+                visible: root.toolbar.shadCanReview
+                onClicked: {
+                    root.toolbar.closeFoldout();
+                    root.toolbar.shadSubmitRequested();
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DocumentView.qml
+    TRAVERSE FocusScope#root > Item#_uiContainer
+        LOCATE AFTER ALL
+        INSERT {
+            Binding {
+                target: toolbar
+                property: "shadCanReview"
+                value: !navigator.shadExam && !navigator.shadTheory && !navigator.shadPracticeNote
+                    && shadReview.worksheet !== "" && shadReview.page > 0
+            }
+
+            Binding {
+                target: navigator
+                property: "shadPage"
+                value: shadReview.page
+                when: shadReview.linked
+            }
+
+            Connections {
+                target: toolbar
+                function onShadReviewRequested() { shadReview.review(false) }
+                function onShadSubmitRequested() { shadReview.review(true) }
+            }
+
+            Connections {
+                target: navigator
+                function onShadReviewPage(submit, hint) {
+                    if (shadReview.linked)
+                        shadReview.review(submit, "", hint)
+                }
+                function onShadShowComments() {
+                    if (shadReview.linked && navigator.shadHasComments)
+                        shadReview.showSavedComments()
+                }
+                function onShadResumeWorksheet() {
+                    if (shadReview.linked) {
+                        shadReview.dismiss()
+                        root.close()
+                        console.info("SHAD closed worksheet before returning")
+                    }
+                }
+            }
+
+            Rectangle {
+                id: shadReview
+                readonly property int inset: Math.round(parent.width * 0.055)
+                readonly property int bottomInset: linked ? 5 * fontSize : inset
+                readonly property rect selectionBounds: viewBounds(commentAnchor)
+                readonly property real selectionRight: selectionBounds.x + selectionBounds.width
+                readonly property real roomLeft: selectionBounds.x - inset - fontSize
+                readonly property real roomRight: parent.width - inset - selectionRight - fontSize
+                readonly property real sideSpace: Math.max(roomLeft, roomRight)
+                readonly property bool besideSelection: !!commentAnchor && sideSpace >= 13 * fontSize
+                readonly property real noteWidth: Math.min(parent.width - 2 * inset, Math.max(15 * fontSize, parent.width * 0.40))
+                width: !commentAnchor ? parent.width - 2 * inset : besideSelection ? Math.min(sideSpace, noteWidth) : noteWidth
+                x: !commentAnchor ? inset : besideSelection
+                    ? (roomRight >= width ? selectionRight + fontSize : selectionBounds.x - fontSize - width)
+                    : Math.max(inset, Math.min(parent.width - inset - width, selectionBounds.x))
+                y: {
+                    if (!commentAnchor)
+                        return parent.height - bottomInset - height
+                    if (besideSelection)
+                        return Math.max(inset, Math.min(parent.height - bottomInset - height, selectionBounds.y))
+                    return selectionBounds.y >= height + inset + fontSize
+                        ? Math.min(parent.height - bottomInset - height, selectionBounds.y - height - fontSize)
+                        : Math.min(parent.height - bottomInset - height, selectionBounds.y + selectionBounds.height + fontSize)
+                }
+                z: 1000
+                height: Math.min(parent.height * 0.40, reviewBody.implicitHeight + 2 * reviewBody.anchors.margins)
+                color: "#fff"
+                border.color: "#242424"
+                visible: opened
+
+                readonly property var activeDocument: root.document || toolbar.document
+                readonly property string documentId: activeDocument ? normalizeDocumentId(activeDocument.id) : ""
+                readonly property bool linked: !!documentId && documentId === navigator.shadDocument
+                readonly property string worksheet: {
+                    if (linked)
+                        return navigator.shadWorksheet
+                    const doc = activeDocument
+                    const name = doc ? String(doc.visibleName) : ""
+                    const match = name.match(/\[([a-f0-9]{24})\](?:\.pdf)?$/)
+                    return match ? match[1] : ""
+                }
+                readonly property int page: {
+                    const number = root.currentPage
+                    return Number.isInteger(number) && number >= 0 ? number + 1 : 0
+                }
+                readonly property string theoryURL: navigator.shadTheoryPath
+                readonly property string serverURL: "http://127.0.0.1:28749"
+                property bool opened: false
+                property var request: null
+                property string feedback: ""
+                property string feedbackHTML: ""
+                property string heading: ""
+                property bool canSubmit: false
+                property string confirmation: ""
+                property string detectedChoice: ""
+                property bool canRetry: false
+                property bool lastSubmit: false
+                property bool lastHint: false
+                property string retryConfirmation: ""
+                property var pageDetails: null
+                property var commentAnchor: null
+                property var recentPin: null
+                readonly property var savedPin: latestPin(pageDetails?.comments || [], recentPin)
+                readonly property int fontSize: Math.max(18, Math.round(parent.width * 0.019))
+
+                onWorksheetChanged: { recentPin = null; dismiss(); refreshWorksheet() }
+                onPageChanged: { recentPin = null; dismiss(); refreshWorksheet() }
+                onLinkedChanged: {
+                    if (linked) {
+                        console.info("SHAD linked the native worksheet")
+                        refreshWorksheet()
+                    } else {
+                        dismiss()
+                        navigator.shadHasComments = false
+                    }
+                }
+                Component.onCompleted: Qt.callLater(refreshWorksheet)
+
+                function normalizeDocumentId(value) {
+                    if (value instanceof ArrayBuffer) {
+                        const bytes = new Uint8Array(value)
+                        let id = ""
+                        for (let i = 0; i < bytes.length; i++)
+                            id += String.fromCharCode(bytes[i])
+                        value = id
+                    }
+                    return String(value || "").replace(/[{}]/g, "").toLowerCase()
+                }
+
+                function selectedAnchor() {
+                    const selection = sceneView.selectionHandler
+                    const rect = selection ? selection.sceneSelectionRect : null
+                    if (!rect || rect.width <= 0 || rect.height <= 0)
+                        return null
+                    return {x: rect.x + rect.width, y: rect.y + rect.height / 2, width: rect.width, height: rect.height}
+                }
+
+                function viewPoint(anchor) {
+                    if (!anchor || typeof sceneView.sceneToView !== "function")
+                        return Qt.point(-1, -1)
+                    // Track the viewport explicitly because sceneToView is a native call.
+                    const viewport = [sceneView.leftViewportEdge, sceneView.topViewportEdge, sceneView.viewScale]
+                    const point = sceneView.sceneToView(Qt.point(anchor.x, anchor.y))
+                    return sceneView.mapToItem(parent, point.x, point.y)
+                }
+
+                function viewBounds(anchor) {
+                    if (!anchor)
+                        return Qt.rect(0, 0, 0, 0)
+                    const height = anchor.height || 0
+                    const first = viewPoint({x: anchor.x - (anchor.width || 0), y: anchor.y - height / 2})
+                    const last = viewPoint({x: anchor.x, y: anchor.y + height / 2})
+                    return Qt.rect(Math.min(first.x, last.x), Math.min(first.y, last.y),
+                        Math.abs(last.x - first.x), Math.abs(last.y - first.y))
+                }
+
+                function latestPin(comments, recent) {
+                    return comments.reduce((last, item) => item.anchor
+                        && (!last || (Date.parse(item.at) || 0) > (Date.parse(last.at) || 0)) ? item : last, recent)
+                }
+
+                function refreshWorksheet() {
+                    if (!linked || !worksheet || page < 1 || navigator.shadPracticeNote)
+                        return
+                    pageDetails = null
+                    navigator.shadHasComments = false
+                    const key = worksheet
+                    const requestedPage = page
+                    const http = new XMLHttpRequest()
+                    http.onreadystatechange = function() {
+                        if (http.readyState !== XMLHttpRequest.DONE || http.status !== 200 || !linked
+                                || worksheet !== key || page !== requestedPage)
+                            return
+                        try {
+                            const data = JSON.parse(http.responseText)
+                            if (theoryURL) {
+                                pageDetails = {html: data.html, comments: data.answer ? [{text: data.answer}] : []}
+                            } else {
+                                pageDetails = data
+                                navigator.shadQuiz = data.quiz
+                                navigator.shadExam = data.exam === true
+                            }
+                            navigator.shadHasComments = !!(pageDetails.comments && pageDetails.comments.length)
+                        } catch (error) {
+                            console.warn("Companion could not read worksheet details:", error)
+                        }
+                    }
+                    const path = theoryURL ? theoryURL + "?" : "/api/native/worksheet?worksheet=" + key
+                    http.open("GET", serverURL + path
+                        + "&page=" + requestedPage + "&font_size=" + fontSize + "&width=" + Math.floor(reviewBody.width))
+                    http.send()
+                }
+
+                function showSavedComments(pin) {
+                    if (request || (!pin && !pageDetails))
+                        return
+                    dismiss()
+                    commentAnchor = pin?.anchor || null
+                    heading = theoryURL ? "Tutor" : pin ? "Comment" : "Comments"
+                    feedbackHTML = pin ? pin.html || "" : pageDetails.html || ""
+                    feedback = pin ? pin.text : (pageDetails.comments || []).map(comment => comment.text).join("\n\n")
+                    opened = true
+                }
+
+                function dismiss() {
+                    const pending = request
+                    request = null
+                    if (pending)
+                        pending.abort()
+                    opened = false
+                    commentAnchor = null
+                    feedback = ""
+                    feedbackHTML = ""
+                    heading = ""
+                    canSubmit = false
+                    confirmation = ""
+                    detectedChoice = ""
+                    canRetry = false
+                    retryConfirmation = ""
+                }
+
+                function review(submit, token, hint, anchor) {
+                    if (request || !worksheet || page < 1)
+                        return
+                    const theory = linked && theoryURL !== ""
+                    commentAnchor = anchor === undefined ? selectedAnchor() : anchor
+                    opened = true
+                    heading = theory ? "Tutor" : token ? "Checking Answer" : hint ? "Hint · Page " + page : "Review · Page " + page
+                    canSubmit = false
+                    confirmation = ""
+                    detectedChoice = ""
+                    canRetry = false
+                    retryConfirmation = ""
+                    lastSubmit = submit
+                    lastHint = !!hint
+                    feedbackHTML = ""
+                    feedback = theory ? "Reading this page…" : token ? "Recording your answer…" : submit ? "Checking your work…"
+                        : hint ? "Finding the next step…" : "Reading this page…"
+                    const pending = new XMLHttpRequest()
+                    request = pending
+                    pending.onreadystatechange = function() {
+                        if (pending.readyState !== XMLHttpRequest.DONE || request !== pending)
+                            return
+                        request = null
+                        try {
+                            const result = JSON.parse(pending.responseText)
+                            if (pending.status !== 200) {
+                                heading = theory ? "Tutor Unavailable" : "Could Not Check"
+                                feedback = result.error || "Review failed. Try again."
+                                canRetry = true
+                                if (!pending.status || pending.status >= 500)
+                                    retryConfirmation = token || ""
+                            } else if (theory) {
+                                feedbackHTML = result.html || ""
+                                feedback = result.answer || ""
+                                refreshWorksheet()
+                            } else if (result.confirmation && /^[A-D]$/.test(result.choice)) {
+                                confirmation = result.confirmation
+                                detectedChoice = result.choice
+                                heading = "Detected " + detectedChoice
+                                feedback = "Check " + detectedChoice + " to record your answer."
+                            } else {
+                                feedbackHTML = result.html || ""
+                                feedback = (result.comments || []).map(function(comment) { return comment.text }).join("\n\n")
+                                recentPin = latestPin(result.comments || [], recentPin)
+                                if (result.submitted)
+                                    heading = result.correct ? "Correct" : "Needs Review"
+                                else {
+                                    heading = hint ? "Hint · Page " + page : "Page Feedback"
+                                    canSubmit = !hint
+                                }
+                                refreshWorksheet()
+                            }
+                        } catch (error) {
+                            heading = "Could Not Check"
+                            feedback = "Companion is unavailable. Start its background server and try again."
+                            canRetry = true
+                            retryConfirmation = token || ""
+                        }
+                    }
+                    pending.open("POST", serverURL + (theory ? theoryURL : "/api/native/review-page"))
+                    pending.setRequestHeader("Content-Type", "application/json")
+                    const body = {worksheet: worksheet, page: page, font_size: fontSize, width: Math.floor(reviewBody.width)}
+                    if (!theory) {
+                        body.submit = submit
+                        body.hint = !!hint
+                        body.anchor = commentAnchor
+                        body.confirmation = token || undefined
+                    }
+                    pending.send(JSON.stringify(body))
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    preventStealing: true
+                }
+
+                Item {
+                    id: reviewBody
+                    anchors.fill: parent
+                    anchors.margins: shadReview.fontSize
+                    implicitHeight: closeButton.height + reviewText.implicitHeight + 2 * shadReview.fontSize
+                        + (actions.visible ? actions.height + shadReview.fontSize : 0)
+
+                    Text {
+                        id: reviewTitle
+                        anchors.left: parent.left
+                        anchors.right: closeButton.left
+                        anchors.rightMargin: shadReview.fontSize
+                        anchors.verticalCenter: closeButton.verticalCenter
+                        text: shadReview.heading
+                        elide: Text.ElideRight
+                        color: "#1b1b1b"
+                        font.bold: true
+                        font.pixelSize: shadReview.fontSize
+                    }
+
+                    Rectangle {
+                        id: closeButton
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        width: 3 * shadReview.fontSize
+                        height: 2 * shadReview.fontSize
+                        color: "#eee"
+                        Text {
+                            anchors.centerIn: parent
+                            text: "×"
+                            font.pixelSize: shadReview.fontSize
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: shadReview.dismiss()
+                        }
+                    }
+
+                    Flickable {
+                        anchors.top: closeButton.bottom
+                        anchors.topMargin: shadReview.fontSize
+                        anchors.bottom: actions.visible ? actions.top : parent.bottom
+                        anchors.bottomMargin: actions.visible ? shadReview.fontSize : 0
+                        width: parent.width
+                        contentHeight: reviewText.implicitHeight
+                        clip: true
+                        Text {
+                            id: reviewText
+                            width: parent.width
+                            text: shadReview.feedbackHTML || shadReview.feedback
+                            textFormat: shadReview.feedbackHTML ? Text.RichText : Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: "#222"
+                            font.pixelSize: shadReview.fontSize
+                        }
+                    }
+
+                    Row {
+                        id: actions
+                        anchors.bottom: parent.bottom
+                        spacing: shadReview.fontSize
+                        visible: shadReview.canSubmit || shadReview.confirmation !== "" || shadReview.canRetry
+                        Rectangle {
+                            width: submitLabel.implicitWidth + 2 * shadReview.fontSize
+                            height: 2.4 * shadReview.fontSize
+                            visible: shadReview.canSubmit || shadReview.confirmation !== "" || shadReview.canRetry
+                            color: "#242424"
+                            Text {
+                                id: submitLabel
+                                anchors.centerIn: parent
+                                text: shadReview.confirmation ? "Check " + shadReview.detectedChoice
+                                    : shadReview.canRetry ? "Try Again" : "Submit Solution"
+                                color: "#fff"
+                                font.pixelSize: shadReview.fontSize
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: shadReview.review(shadReview.canSubmit || shadReview.lastSubmit,
+                                    shadReview.confirmation || shadReview.retryConfirmation, shadReview.lastHint,
+                                    shadReview.commentAnchor)
+                            }
+                        }
+                        Rectangle {
+                            width: changeLabel.implicitWidth + 2 * shadReview.fontSize
+                            height: 2.4 * shadReview.fontSize
+                            visible: shadReview.confirmation !== ""
+                            color: "#eee"
+                            Text {
+                                id: changeLabel
+                                anchors.centerIn: parent
+                                text: "Change Mark"
+                                color: "#222"
+                                font.pixelSize: shadReview.fontSize
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: shadReview.dismiss()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                readonly property point markerPoint: shadReview.viewPoint(shadReview.savedPin?.anchor)
+                z: shadReview.z
+                width: 2 * shadReview.fontSize
+                height: width
+                x: Math.min(parent.width - width, markerPoint.x + 3)
+                y: markerPoint.y - height / 2
+                visible: shadReview.linked && !shadReview.opened && !!shadReview.savedPin
+                    && markerPoint.x >= 0 && markerPoint.x < parent.width && y >= 0 && y + height < parent.height
+                color: "#fff"
+                border.color: "#242424"
+                Text {
+                    anchors.centerIn: parent
+                    text: "…"
+                    font.pixelSize: shadReview.fontSize
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: shadReview.showSavedComments(shadReview.savedPin)
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/navigator/Navigator.qml
+    TRAVERSE FocusScope
+        LOCATE BEFORE ALL
+        INSERT {
+            property string shadWorksheet: ""
+            property string shadDocument: ""
+            property int shadPage: 0
+            property bool shadQuiz: false
+            property bool shadExam: false
+            property bool shadTheory: false
+            property bool shadPracticeNote: false
+            property string shadTheoryPath: ""
+            property bool shadHasComments: false
+            signal shadResumeWorksheet()
+            signal shadReviewPage(bool submit, bool hint)
+            signal shadShowComments()
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/main/MainView.qml
+    TRAVERSE Background
+        LOCATE AFTER ALL
+        INSERT {
+            Timer {
+                id: shadWorksheetBridge
+                property var request: null
+                property var studyWindow: null
+                interval: 800
+                repeat: true
+                running: !navigator.shadWorksheet && Array.from(windowParent.children).some(item =>
+                    item.appName === "SHAD Companion" && item.visible && !item.minimized)
+                Component.onCompleted: console.info("SHAD worksheet navigation ready")
+
+                onTriggered: {
+                    if (request)
+                        return
+                    const http = new XMLHttpRequest()
+                    request = http
+                    http.onreadystatechange = function() {
+                        if (http.readyState !== XMLHttpRequest.DONE)
+                            return
+                        request = null
+                        if (http.status !== 200)
+                            return
+                        try {
+                            const target = JSON.parse(http.responseText)
+                            const windowItem = Array.from(windowParent.children).find(item =>
+                                item.appName === "SHAD Companion" && item.qtfbKey === target.window)
+                            if (!windowItem || !/^[0-9a-f]{24}$/.test(target.worksheet)
+                                    || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(target.document))
+                                return
+                            studyWindow = windowItem
+                            navigator.shadWorksheet = target.worksheet
+                            navigator.shadDocument = target.document.toLowerCase()
+                            navigator.shadQuiz = target.quiz
+                            navigator.shadExam = target.exam === true
+                            navigator.shadTheory = target.theory === true
+                            navigator.shadPracticeNote = target.practice_note === true
+                            navigator.shadTheoryPath = navigator.shadTheory
+                                ? "/api/study/courses/" + encodeURIComponent(target.course) + "/topics/"
+                                    + encodeURIComponent(target.topic) + "/theory-question" : ""
+                            navigator.shadHasComments = false
+                            navigator.explorer.open(target.document)
+                            windowItem.visible = false
+                        } catch (error) {
+                            navigator.shadWorksheet = ""
+                            navigator.shadDocument = ""
+                            studyWindow = null
+                            console.warn("Companion could not open the worksheet:", error)
+                        }
+                    }
+                    http.open("GET", "http://127.0.0.1:28749/api/native/open-worksheet")
+                    http.send()
+                }
+            }
+            Rectangle {
+                id: shadWorksheetActions
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Math.round(parent.width * 0.035)
+                width: buttons.implicitWidth + 12
+                height: buttons.implicitHeight + 12
+                z: 1500
+                visible: navigator.shadWorksheet !== ""
+                color: navigator.shadPracticeNote ? "transparent" : "#fff"
+                border.width: navigator.shadPracticeNote ? 0 : 1
+                border.color: "#585853"
+                readonly property int fontSize: Math.max(18, Math.round(parent.width * 0.017))
+                property string actionCaption: ""
+
+                Rectangle {
+                    anchors.right: parent.right
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 8
+                    width: caption.implicitWidth + shadWorksheetActions.fontSize
+                    height: caption.implicitHeight + 8
+                    visible: shadWorksheetActions.actionCaption !== ""
+                    color: "#fff"
+                    border.color: "#585853"
+                    Text {
+                        id: caption
+                        anchors.centerIn: parent
+                        text: shadWorksheetActions.actionCaption
+                        color: "#222"
+                        font.pixelSize: shadWorksheetActions.fontSize
+                    }
+                }
+
+                Row {
+                    id: buttons
+                    anchors.centerIn: parent
+                    spacing: shadWorksheetActions.fontSize / 2
+                    Repeater {
+                        model: (navigator.shadPracticeNote ? [] : [
+                            {label: navigator.shadTheory ? "Last Reply" : "Comments", icon: "…", show: navigator.shadHasComments,
+                                action: () => navigator.shadShowComments()},
+                            {label: "Ask Tutor", icon: "?", show: navigator.shadTheory, needsPage: true,
+                                action: () => navigator.shadReviewPage(false, false), primary: true},
+                            {label: "Hint", icon: "?", show: !navigator.shadTheory && !navigator.shadQuiz, needsPage: true,
+                                action: () => navigator.shadReviewPage(false, true)},
+                            {label: navigator.shadQuiz ? "Check Answer" : "Check Solution", icon: "✓", show: !navigator.shadTheory, needsPage: true,
+                                action: () => navigator.shadReviewPage(true, false), primary: true}
+                        ].filter(item => item.show)).concat([
+                            {label: "Back to Study", icon: "←", action: () => navigator.shadResumeWorksheet()}
+                        ])
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: height
+                            height: Math.max(46, 2.3 * shadWorksheetActions.fontSize)
+                            color: modelData.primary ? "#242424" : "#f1f1ee"
+                            Text {
+                                id: actionLabel
+                                anchors.centerIn: parent
+                                objectName: modelData.label
+                                text: modelData.icon
+                                color: !actionTouch.enabled ? "#828282" : modelData.primary ? "#fff" : "#222"
+                                font.pixelSize: 1.25 * shadWorksheetActions.fontSize
+                            }
+                            MouseArea {
+                                id: actionTouch
+                                anchors.fill: parent
+                                enabled: !modelData.needsPage || navigator.shadPage > 0
+                                preventStealing: true
+                                onClicked: modelData.action()
+                                onPressAndHold: shadWorksheetActions.actionCaption = modelData.label
+                                onReleased: shadWorksheetActions.actionCaption = ""
+                                onCanceled: shadWorksheetActions.actionCaption = ""
+                                Component.onCompleted: {
+                                    if (actionTouch.Accessible)
+                                        actionTouch.Accessible.name = modelData.label
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Connections {
+                target: navigator
+                function onShadResumeWorksheet() {
+                    Qt.callLater(returnToStudy)
+                }
+                function returnToStudy() {
+                    const windowItem = shadWorksheetBridge.studyWindow
+                    navigator.shadWorksheet = ""
+                    navigator.shadDocument = ""
+                    navigator.shadExam = false
+                    navigator.shadTheory = false
+                    navigator.shadPracticeNote = false
+                    navigator.shadTheoryPath = ""
+                    navigator.shadHasComments = false
+                    shadWorksheetBridge.studyWindow = null
+                    if (!windowItem)
+                        return
+                    windowItem.visible = true
+                    windowItem.minimized = false
+                    if (!windowItem.fullscreen)
+                        windowItem.maximize()
+                    windowItem.windowCanvas.forceActiveFocus()
+                    console.info("SHAD returned to study")
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT

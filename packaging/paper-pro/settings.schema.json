@@ -1,0 +1,10 @@
+{
+  "title": "SHAD Companion",
+  "env": "settings.env",
+  "fields": [
+    {"key": "RM_ASSISTANT", "label": "Study Assistant", "kind": "select", "options": ["codex", "openai"]},
+    {"key": "OPENAI_API_KEY", "label": "OpenAI API key", "kind": "secret"},
+    {"key": "OPENAI_MODEL", "label": "OpenAI model", "kind": "text"},
+    {"key": "OPENAI_PROXY_URL", "label": "OpenAI SOCKS5 URL", "kind": "secret"}
+  ]
+}

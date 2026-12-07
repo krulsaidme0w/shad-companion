@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Topic}}{{.Topic.Title}} · {{end}}SHAD Companion</title>
+  <link rel="stylesheet" href="/reader.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>SHAD Companion</a>
+      <span class="mode">Read only</span>
+    </div>
+  </header>
+  {{if .Course.ID}}
+    <div class="shell reader-layout">
+      <aside class="outline">
+        <a class="back" href="/"><span aria-hidden="true">←</span> Library</a>
+        <h2>{{.Course.Title}}</h2>
+        <nav class="topic-nav" aria-label="Course topics">
+          {{range .Topics}}
+            <a href="{{.URL}}" {{if .Selected}}aria-current="page"{{end}}>
+              <span>{{.Title}}</span>{{if .Progress}}<span class="counts">{{.Progress}}</span>{{end}}
+            </a>
+          {{end}}
+        </nav>
+      </aside>
+      <main id="content" class="reading">
+        {{with .Topic}}
+          <h1>{{.Title}}</h1>
+          {{if or .Theory .Definition $.Figure .Derivation}}
+            <section aria-labelledby="theory">
+              <h2 id="theory">Theory</h2>
+              {{with .Definition}}<div class="definition"><h3>Definition</h3><p class="prose">{{math .}}</p></div>{{end}}
+              {{with .Theory}}<p class="prose">{{math .}}</p>{{end}}
+              {{if $.Figure}}
+                <figure class="theory-figure">
+                  <img src="{{$.Figure}}" alt="{{.Illustration}}">
+                  {{with .Illustration}}<figcaption>{{.}}</figcaption>{{end}}
+                </figure>
+              {{end}}
+              {{with .Derivation}}<h3>Derivation</h3><p class="prose">{{math .}}</p>{{end}}
+            </section>
+          {{end}}
+          {{if .Example}}
+            <section class="worked" aria-labelledby="example">
+              <h2 id="example">Worked example</h2>
+              <p class="prose">{{math .Example}}</p>
+            </section>
+          {{end}}
+          {{with .Reading}}
+            <section aria-labelledby="reading">
+              <h2 id="reading">Further reading</h2>
+              <ul>{{range .}}<li><a href="{{.URL}}" rel="noreferrer">{{.Title}}</a></li>{{end}}</ul>
+            </section>
+          {{end}}
+          {{if .Notes}}
+            <section aria-labelledby="notes">
+              <h2 id="notes">Your notes</h2>
+              <p class="prose">{{math .Notes}}</p>
+            </section>
+          {{end}}
+          {{if $.Problems}}
+            <section aria-labelledby="practice">
+              <div class="section-title">
+                <h2 id="practice">Practice</h2>
+                {{if $.ProblemPage}}<span class="counts">Problem {{$.ProblemPage}} of {{$.ProblemCount}}</span>{{end}}
+                {{if .ExamEvidence.Problems}}
+                  <span class="counts">{{.ExamEvidence.Passed}} / {{.ExamEvidence.Problems}} passed independently</span>
+                {{end}}
+              </div>
+              <ol class="problems">
+                {{range $.Problems}}
+                  <li>
+                    {{if or .Label (status .)}}
+                      <div class="problem-meta"><span>{{.Label}}</span><span>{{status .}}</span></div>
+                    {{end}}
+                    <p class="prose">{{math .Prompt}}</p>
+                  </li>
+                {{end}}
+              </ol>
+            </section>
+          {{end}}
+        {{else}}
+          <h1>{{.Course.Title}}</h1>
+          <p>There are no prepared topics in this course yet.</p>
+        {{end}}
+        {{if or .Previous .Next}}
+          <nav class="page-nav" aria-label="Previous and next topic">
+            {{with .Previous}}<a href="{{.URL}}"><span>← Previous</span>{{.Title}}</a>{{end}}
+            {{with .Next}}<a class="next" href="{{.URL}}"><span>Next →</span>{{.Title}}</a>{{end}}
+          </nav>
+        {{end}}
+      </main>
+    </div>
+  {{else}}
+    <main id="content" class="shell library">
+      <div class="intro">
+        <h1>Study library</h1>
+        <p>Courses and notes saved on your tablet.</p>
+      </div>
+      <dl class="overview" aria-label="Study progress">
+        <div><dt>Topics</dt><dd>{{.TopicCount}}</dd></div>
+        <div><dt>Course problems solved</dt><dd>{{.Solved}}</dd></div>
+        <div><dt>Independent exam passes</dt><dd>{{.ExamPassed}}</dd></div>
+      </dl>
+      <section aria-labelledby="courses">
+        <h2 id="courses">Courses</h2>
+        <ul class="course-list">
+          {{range .Courses}}
+            <li>
+              <a class="course" href="/courses/{{.ID}}">
+                <span class="course-name"><strong>{{.Title}}</strong><span>{{.Topics}} topics</span></span>
+                {{if .Problems}}
+                  <span class="course-progress">
+                    <progress value="{{.Complete}}" max="{{.Problems}}" aria-label="Problem progress"></progress>
+                    <span class="counts">{{.Complete}} / {{.Problems}}</span>
+                  </span>
+                {{end}}
+                <span class="arrow" aria-hidden="true">→</span>
+              </a>
+            </li>
+          {{end}}
+        </ul>
+      </section>
+    </main>
+  {{end}}
+</body>
+</html>
