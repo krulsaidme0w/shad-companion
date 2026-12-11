@@ -59,7 +59,10 @@ UI.Main {
                         {id: "domain", title: "Функция, область определения и значения", lesson_title: "Functions", progress_percent: 0},
                         {id: "preimage", title: "Образ, прообраз и композиция", lesson_title: "Functions", progress_percent: 0},
                         {id: "inverse", title: "Инъекция, сюръекция и обратная функция", lesson_title: "Functions", progress_percent: 0},
-                        {id: "limits", title: "Последовательности и предел", lesson_title: "Real Analysis", progress_percent: 0}
+                        {id: "limits", title: "Последовательности и предел", lesson_title: "Real Analysis", progress_percent: 0},
+                        {id: "series", title: "Ряды и частичные суммы", lesson_title: "Real Analysis", progress_percent: 0},
+                        {id: "continuity", title: "Непрерывность и компактный отрезок", lesson_title: "Real Analysis", progress_percent: 0},
+                        {id: "derivative", title: "Производная, Лагранж и Тейлор", lesson_title: "Real Analysis", progress_percent: 0}
                     ]
                 }
                 break

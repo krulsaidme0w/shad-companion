@@ -83,7 +83,13 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
             Rectangle {
                 id: shadReview
                 readonly property int inset: Math.round(parent.width * 0.055)
-                readonly property int bottomInset: linked ? 5 * fontSize : inset
+                readonly property real panelBottom: {
+                    const bar = navigator.shadActionBar
+                    const limit = linked && bar && bar.visible
+                        ? parent.mapFromItem(bar.parent, bar.x, bar.y).y - fontSize
+                        : parent.height - inset
+                    return Math.max(inset, Math.min(parent.height - inset, limit))
+                }
                 readonly property rect selectionBounds: viewBounds(commentAnchor)
                 readonly property real selectionRight: selectionBounds.x + selectionBounds.width
                 readonly property real roomLeft: selectionBounds.x - inset - fontSize
@@ -97,15 +103,16 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
                     : Math.max(inset, Math.min(parent.width - inset - width, selectionBounds.x))
                 y: {
                     if (!commentAnchor)
-                        return parent.height - bottomInset - height
+                        return panelBottom - height
                     if (besideSelection)
-                        return Math.max(inset, Math.min(parent.height - bottomInset - height, selectionBounds.y))
+                        return Math.max(inset, Math.min(panelBottom - height, selectionBounds.y))
                     return selectionBounds.y >= height + inset + fontSize
-                        ? Math.min(parent.height - bottomInset - height, selectionBounds.y - height - fontSize)
-                        : Math.min(parent.height - bottomInset - height, selectionBounds.y + selectionBounds.height + fontSize)
+                        ? Math.min(panelBottom - height, selectionBounds.y - height - fontSize)
+                        : Math.min(panelBottom - height, selectionBounds.y + selectionBounds.height + fontSize)
                 }
                 z: 1000
-                height: Math.min(parent.height * 0.40, reviewBody.implicitHeight + 2 * reviewBody.anchors.margins)
+                height: Math.min(parent.height * 0.40, panelBottom - inset,
+                    reviewBody.implicitHeight + 2 * reviewBody.anchors.margins)
                 color: "#fff"
                 border.color: "#242424"
                 visible: opened
@@ -448,7 +455,7 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
                 x: Math.min(parent.width - width, markerPoint.x + 3)
                 y: markerPoint.y - height / 2
                 visible: shadReview.linked && !shadReview.opened && !!shadReview.savedPin
-                    && markerPoint.x >= 0 && markerPoint.x < parent.width && y >= 0 && y + height < parent.height
+                    && markerPoint.x >= 0 && markerPoint.x < parent.width && y >= 0 && y + height < shadReview.panelBottom
                 color: "#fff"
                 border.color: "#242424"
                 Text {
@@ -478,6 +485,7 @@ AFFECT /qml/device/view/navigator/Navigator.qml
             property bool shadPracticeNote: false
             property string shadTheoryPath: ""
             property bool shadHasComments: false
+            property Item shadActionBar: null
             signal shadResumeWorksheet()
             signal shadReviewPage(bool submit, bool hint)
             signal shadShowComments()
@@ -541,6 +549,11 @@ AFFECT /qml/device/view/main/MainView.qml
                     http.send()
                 }
             }
+            Binding {
+                target: navigator
+                property: "shadActionBar"
+                value: shadWorksheetActions
+            }
             Rectangle {
                 id: shadWorksheetActions
                 anchors.right: parent.right
@@ -553,7 +566,8 @@ AFFECT /qml/device/view/main/MainView.qml
                 color: navigator.shadPracticeNote ? "transparent" : "#fff"
                 border.width: navigator.shadPracticeNote ? 0 : 1
                 border.color: "#585853"
-                readonly property int fontSize: Math.max(18, Math.round(parent.width * 0.017))
+                readonly property int fontSize: Math.max(16, Math.round(parent.width * 0.016))
+                readonly property real buttonSize: Math.max(44, 1.85 * fontSize)
                 property string actionCaption: ""
 
                 Rectangle {
@@ -577,7 +591,7 @@ AFFECT /qml/device/view/main/MainView.qml
                 Row {
                     id: buttons
                     anchors.centerIn: parent
-                    spacing: shadWorksheetActions.fontSize / 2
+                    spacing: Math.round(shadWorksheetActions.fontSize / 3)
                     Repeater {
                         model: (navigator.shadPracticeNote ? [] : [
                             {label: navigator.shadTheory ? "Last Reply" : "Comments", icon: "…", show: navigator.shadHasComments,
@@ -594,7 +608,7 @@ AFFECT /qml/device/view/main/MainView.qml
                         delegate: Rectangle {
                             required property var modelData
                             width: height
-                            height: Math.max(46, 2.3 * shadWorksheetActions.fontSize)
+                            height: shadWorksheetActions.buttonSize
                             color: modelData.primary ? "#242424" : "#f1f1ee"
                             Text {
                                 id: actionLabel
@@ -602,7 +616,7 @@ AFFECT /qml/device/view/main/MainView.qml
                                 objectName: modelData.label
                                 text: modelData.icon
                                 color: !actionTouch.enabled ? "#828282" : modelData.primary ? "#fff" : "#222"
-                                font.pixelSize: 1.25 * shadWorksheetActions.fontSize
+                                font.pixelSize: shadWorksheetActions.fontSize
                             }
                             MouseArea {
                                 id: actionTouch

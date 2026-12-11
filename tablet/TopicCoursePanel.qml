@@ -161,7 +161,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                font.pixelSize: panel.width < 420 ? 25 : 32
+                font.pixelSize: panel.width < 420 ? 24 : 30
                 font.weight: Font.DemiBold
             }
             PageTurns {
@@ -174,7 +174,8 @@ ColumnLayout {
             visible: panel.summary.review_count > 0 && !!panel.summary.next
             Layout.fillWidth: true
             text: "Review"
-            detail: panel.summary.review_count + " due"
+            status: panel.summary.review_count + " due"
+            showArrowWithStatus: true
             onClicked: panel.openNext(panel.summary.next)
         }
         Label {
@@ -205,19 +206,20 @@ ColumnLayout {
                     visible: !!topicRow.modelData.lesson_title && (topicRow.index === 0
                         || panel.topics[topicRow.index - 1]?.lesson_title !== topicRow.modelData.lesson_title)
                     text: topicRow.modelData.lesson_title || ""
-                    topPadding: 12
-                    font.pixelSize: 16
+                    topPadding: topicRow.index === 0 ? 8 : 20
+                    bottomPadding: 3
+                    font.pixelSize: 15
                     font.weight: Font.DemiBold
                     color: "#585853"
                 }
                 PaperRow {
                     width: topicRow.width
-                    font.pixelSize: 18
+                    font.pixelSize: 17
                     maximumTitleLines: 2
                     topPadding: 5
                     bottomPadding: 5
                     text: topicRow.modelData.title
-                    status: typeof topicRow.modelData.progress_percent === "number" ? topicRow.modelData.progress_percent + "%" : ""
+                    status: topicRow.modelData.progress_percent > 0 ? topicRow.modelData.progress_percent + "%" : ""
                     showArrowWithStatus: true
                     enabled: !panel.pending
                     onClicked: panel.openTopic(topicRow.modelData.id)

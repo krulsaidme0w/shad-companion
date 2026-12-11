@@ -88,12 +88,12 @@ Rectangle {
         RowLayout {
             id: actions
             anchors.centerIn: parent
-            spacing: 9
+            spacing: 5
 
             component Tool: UI.PaperButton {
-                Layout.preferredWidth: 46
-                Layout.preferredHeight: 46
-                font.pixelSize: 21
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                font.pixelSize: 16
             }
             Tool { text: "…" }
             Tool { text: "?" }
